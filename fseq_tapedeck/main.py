@@ -1,5 +1,6 @@
 """FastAPI app entry point; launches the FSEQ Tapedeck UI server."""
 
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -12,17 +13,46 @@ from mixer import Timeline
 from playback import PlaybackEngine
 from recorder import Recorder
 
-BASE_DIR = Path(__file__).resolve().parent
-CLIPS_DIR = BASE_DIR / "clips"
-EXPORTS_DIR = BASE_DIR / "exports"
-STATIC_DIR = BASE_DIR / "static"
-PROJECT_FILE = BASE_DIR / "project.json"
+_FROZEN = getattr(sys, "frozen", False)
+
+
+def _bundle_dir() -> Path:
+    """Where the app's bundled, read-only assets (static/) live.
+
+    In a PyInstaller build these are unpacked to sys._MEIPASS; when running
+    from source they sit next to this file.
+    """
+    if _FROZEN:
+        return Path(sys._MEIPASS)  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent
+
+
+def _data_dir() -> Path:
+    """Where user-writable data (clips, exports, project.json) lives.
+
+    In a PyInstaller build sys._MEIPASS is a throwaway temp dir, so writable
+    data must go beside the .exe instead -- a ``data/`` folder the user can see,
+    back up, and carry with the app. From source it stays in the package dir so
+    dev behaviour is unchanged.
+    """
+    if _FROZEN:
+        return Path(sys.executable).resolve().parent / "data"
+    return Path(__file__).resolve().parent
+
+
+BUNDLE_DIR = _bundle_dir()
+DATA_DIR = _data_dir()
+CLIPS_DIR = DATA_DIR / "clips"
+EXPORTS_DIR = DATA_DIR / "exports"
+STATIC_DIR = BUNDLE_DIR / "static"
+PROJECT_FILE = DATA_DIR / "project.json"
 
 HOST = "127.0.0.1"
 PORT = 7979
 
 
 def create_app() -> FastAPI:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     CLIPS_DIR.mkdir(parents=True, exist_ok=True)
     EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -60,7 +90,32 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
+def _open_browser_when_ready() -> None:
+    """Open the UI once the server is accepting connections.
+
+    Only used in packaged builds, where the .exe *is* the whole app and there
+    is no launcher script to open the browser. Polls the port so we don't race
+    the server's startup, then hands off to the default browser.
+    """
+    import socket
+    import time
+    import webbrowser
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.25)
+            if sock.connect_ex((HOST, PORT)) == 0:
+                break
+        time.sleep(0.2)
+    webbrowser.open(f"http://{HOST}:{PORT}")
+
+
 def main() -> None:
+    if _FROZEN:
+        import threading
+
+        threading.Thread(target=_open_browser_when_ready, daemon=True).start()
     uvicorn.run(app, host=HOST, port=PORT)
 
 

@@ -9,3 +9,7 @@ fseq_tapedeck/exports/*
 project.json
 # Leftover from the removed named-projects feature; a project is now a .ftdproj bundle.
 fseq_tapedeck/projects/
+
+# PyInstaller build output
+/build/
+/dist/
