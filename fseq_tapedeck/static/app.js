@@ -109,7 +109,13 @@ const STICKY_FIELD_IDS = [
   // Crossfades
   "crossfade-duration-ms",
   "crossfade-all-duration-ms",
+  // Export destination
+  "export-fpp-host",
 ];
+
+// Radio groups keyed by their shared name attribute rather than an element id,
+// since the value of the group is which member is checked.
+const STICKY_RADIO_GROUPS = ["export-destination"];
 
 // Not an input, but just as annoying to re-set every time.
 const ZOOM_PREF_KEY = "timeline-zoom-px-per-sec";
@@ -196,6 +202,19 @@ function initStickyFields() {
     el.addEventListener("change", save);
   }
 
+  for (const group of STICKY_RADIO_GROUPS) {
+    const members = Array.from(document.querySelectorAll(`input[type="radio"][name="${group}"]`));
+    if (members.length === 0) continue;
+    const saved = prefs.values[group];
+    const match = members.find((m) => m.value === saved);
+    if (match) match.checked = true;
+    for (const member of members) {
+      member.addEventListener("change", () => {
+        if (member.checked) rememberPref(group, member.value);
+      });
+    }
+  }
+
   state.pxPerSec = Math.max(10, Math.min(400, prefNumber(ZOOM_PREF_KEY, state.pxPerSec)));
 
   // A pending write would otherwise be lost if the tab closes inside the
@@ -273,10 +292,10 @@ function renderClipList() {
     const exportBtn = document.createElement("button");
     exportBtn.className = "btn btn-small clip-export-btn";
     exportBtn.textContent = "Export";
-    exportBtn.title = "Export just this clip to its own .fseq, using the Export panel's settings";
+    exportBtn.title = "Export just this clip to its own .fseq, without putting it on the timeline";
     exportBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      quickExportClip(clip, exportBtn);
+      openExportModal(clip);
     });
 
     const loopBtn = document.createElement("button");
@@ -1213,6 +1232,11 @@ function initExportDirControls() {
 // dissolve its tail back over its head; say what it did rather than silently
 // changing the show's length. Interior gaps it can't close without shifting
 // the timing, so those are surfaced as a warning.
+function exportDestination() {
+  const picked = document.querySelector('input[name="export-destination"]:checked');
+  return picked ? picked.value : "disk";
+}
+
 function reportExportResult(exp) {
   const notes = [];
   if (exp.lead_trimmed_ms > 0) {
@@ -1226,11 +1250,28 @@ function reportExportResult(exp) {
   }
 
   const gaps = exp.blackout_gaps || [];
-  // Nothing was changed and nothing is wrong -- the exports list already shows
-  // the result, so don't interrupt with a dialog that says so.
-  if (notes.length === 0 && gaps.length === 0) return;
+  const upload = exp.upload || null;
+
+  // A failed upload always needs saying. Otherwise: nothing was changed and
+  // nothing is wrong, so don't interrupt with a dialog that says so -- the
+  // exports list already shows the result.
+  if (notes.length === 0 && gaps.length === 0 && !upload) return;
 
   let message = `Exported "${exp.name}" (${exp.duration_seconds.toFixed(1)}s).`;
+  if (upload && upload.ok) {
+    message += `
+
+Uploaded to ${upload.host} and filed under its sequences.`;
+  } else if (upload) {
+    message +=
+      `
+
+The file is in your exports folder, but the upload failed:
+` +
+      `${upload.error}
+
+Fix that and export again to re-send it.`;
+  }
   if (notes.length > 0) {
     message += `\n\nTo make it loop cleanly, the export ${notes.join(", ")}.`;
   }
@@ -1275,42 +1316,41 @@ function exportSettingsFromPanel() {
   };
 }
 
-// Export one clip on its own, skipping the timeline entirely -- for when a
-// recording *is* the show and you just want the file. There's no name prompt
-// on purpose: the file is named after the clip (de-duplicated server-side, so
-// a second export of the same clip never overwrites the first) and uses
-// whatever the Export panel is set to. The new file shows up in the Exports
-// list with its full path.
-async function quickExportClip(clip, btn) {
-  const settings = exportSettingsFromPanel();
-  if (settings.error) {
-    alert(settings.error);
-    return;
-  }
+// The one export dialog, for both subjects: the whole timeline, or a single
+// clip straight out of the library (``clip`` set). Same destinations, same
+// settings, same validation -- only the file name's starting value and where
+// the render comes from differ.
+// Show the controller IP only when it's going to be used.
+function syncExportDestinationUI() {
+  const toFpp = exportDestination() === "fpp";
+  document.getElementById("export-fpp-host-row").classList.toggle("hidden", !toFpp);
+  document.getElementById("export-fpp-hint").classList.toggle("hidden", !toFpp);
+  document.getElementById("btn-confirm-export").textContent = toFpp ? "Export & upload" : "Export";
+}
 
-  const originalLabel = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = "Exporting…";
-  try {
-    const exp = await api.post(`/api/clips/${clip.clip_id}/export`, settings.body);
-    await refreshExports();
-    // The clip list may have been re-rendered out from under us meanwhile.
-    if (btn.isConnected) {
-      btn.textContent = "✓ Exported";
-      setTimeout(() => {
-        if (!btn.isConnected) return;
-        btn.textContent = originalLabel;
-        btn.disabled = false;
-      }, 2000);
-    }
-    reportExportResult(exp);
-  } catch (err) {
-    if (btn.isConnected) {
-      btn.textContent = originalLabel;
-      btn.disabled = false;
-    }
-    alert(`Could not export "${clip.name}": ${err.message}`);
-  }
+function openExportModal(clip) {
+  const modal = document.getElementById("export-modal");
+  modal.dataset.clipId = clip ? clip.clip_id : "";
+  document.getElementById("export-modal-title").textContent =
+    clip ? "Export Clip" : "Export Timeline";
+  // A clip has an obvious name already; the timeline does not.
+  document.getElementById("export-name").value = clip ? safeExportName(clip.name) : "";
+  document.getElementById("export-modal-error").classList.add("hidden");
+  syncExportDestinationUI();
+  modal.classList.remove("hidden");
+}
+
+// Mirrors safe_export_stem() in exports.py so the name offered here is the
+// name that will actually be written. The server sanitizes and de-duplicates
+// again regardless -- this is only so the field doesn't show something the
+// user will never see on disk.
+function safeExportName(raw) {
+  return (raw || "")
+    .replace(/[<>:"/\|?* -]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/\s*-+\s*/g, "-")
+    .replace(/^[\s.-]+|[\s.-]+$/g, "")
+    .slice(0, 80);
 }
 
 function initExportPanel() {
@@ -1324,11 +1364,12 @@ function initExportPanel() {
   seamless.addEventListener("change", syncSeamlessUI);
   syncSeamlessUI();
 
-  document.getElementById("btn-export").addEventListener("click", () => {
-    document.getElementById("export-name").value = "";
-    document.getElementById("export-modal-error").classList.add("hidden");
-    document.getElementById("export-modal").classList.remove("hidden");
-  });
+  for (const radio of document.querySelectorAll('input[name="export-destination"]')) {
+    radio.addEventListener("change", syncExportDestinationUI);
+  }
+
+  // No clip: the subject is the timeline.
+  document.getElementById("btn-export").addEventListener("click", () => openExportModal(null));
 
   document.getElementById("btn-cancel-export").addEventListener("click", () => {
     document.getElementById("export-modal").classList.add("hidden");
@@ -1350,14 +1391,40 @@ function initExportPanel() {
       return;
     }
 
+    const destination = exportDestination();
+    const fppHost = document.getElementById("export-fpp-host").value.trim();
+    if (destination === "fpp" && !fppHost) {
+      errEl.textContent = "Enter the controller's IP address to upload to it.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    // Rendering a long show and pushing it over the network both take a while;
+    // say so rather than leaving a dead button.
+    // A clip id on the modal means the subject is that clip, not the timeline.
+    const clipId = document.getElementById("export-modal").dataset.clipId;
+    const path = clipId ? `/api/clips/${clipId}/export` : "/api/timeline/export";
+
+    const btn = document.getElementById("btn-confirm-export");
+    const btnLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = destination === "fpp" ? "Uploading…" : "Exporting…";
     try {
-      const exp = await api.post("/api/timeline/export", { name, ...settings.body });
+      const exp = await api.post(path, {
+        name,
+        ...settings.body,
+        destination,
+        fpp_host: destination === "fpp" ? fppHost : null,
+      });
       document.getElementById("export-modal").classList.add("hidden");
       await refreshExports();
       reportExportResult(exp);
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = btnLabel;
     }
   });
 }

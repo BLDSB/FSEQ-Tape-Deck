@@ -1,6 +1,8 @@
 """REST endpoints: rename, delete, get clip info, quick-export a clip."""
 
-from typing import Optional
+import asyncio
+from pathlib import Path
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -12,6 +14,7 @@ from exports import (
     unique_export_stem,
     write_export,
 )
+from fpp import FPPUploadError, upload_sequence
 from loop import LOOP_MODES, make_loop_clip
 from mixer import ClipPlacement
 
@@ -36,6 +39,9 @@ class ExportClipRequest(BaseModel):
     loop_crossfade_ms: int = 0
     # Defaults to the clip's own name, made safe and de-duplicated.
     name: Optional[str] = None
+    # Same two destinations the timeline export offers; see routes_mixer.
+    destination: Literal["disk", "fpp"] = "disk"
+    fpp_host: Optional[str] = None
 
 
 @router.get("")
@@ -118,7 +124,7 @@ async def export_clip(clip_id: str, body: ExportClipRequest, request: Request):
     )
 
     try:
-        return write_export(
+        export_meta = write_export(
             exports_dir=exports_dir,
             name=stem,
             placements=[ClipPlacement(clip_id=clip_id, start_ms=0)],
@@ -129,6 +135,21 @@ async def export_clip(clip_id: str, body: ExportClipRequest, request: Request):
         )
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"could not export the clip: {exc}")
+
+    if body.destination == "fpp":
+        # As for the timeline export: the file is already on disk, so a failed
+        # upload is reported alongside a successful export, not as an error.
+        try:
+            export_meta["upload"] = {
+                "ok": True,
+                **await asyncio.to_thread(
+                    upload_sequence, body.fpp_host or "", Path(export_meta["path"])
+                ),
+            }
+        except FPPUploadError as exc:
+            export_meta["upload"] = {"ok": False, "error": str(exc)}
+
+    return export_meta
 
 
 @router.delete("/{clip_id}")

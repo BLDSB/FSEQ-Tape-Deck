@@ -6,13 +6,14 @@ import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from clip_store import ClipNotFoundError
 from exports import effective_exports_dir, write_export
+from fpp import FPPUploadError, upload_sequence
 from mixer import placement_duration_ms, render_frame_at, timeline_duration_ms
 
 router = APIRouter(prefix="/api/timeline", tags=["mixer"])
@@ -67,6 +68,11 @@ class ExportRequest(BaseModel):
     # > 0 dissolves the finished mix's tail back over its head so a player that
     # restarts the file (FPP) wraps with no visible jump.
     loop_crossfade_ms: int = 0
+    # "fpp" also sends the finished file to a controller. The local copy is
+    # written either way -- the render has to land on disk first, and keeping
+    # it means the export stays in the Exports list and can be re-sent.
+    destination: Literal["disk", "fpp"] = "disk"
+    fpp_host: Optional[str] = None
 
 
 class PlaybackStartRequest(BaseModel):
@@ -368,6 +374,23 @@ async def export_timeline(body: ExportRequest, request: Request):
     timeline.settings["channel_count"] = body.channel_count
     timeline.settings["step_ms"] = body.step_ms
     timeline.save()
+
+    if body.destination == "fpp":
+        # The file is already safely on disk at this point. An upload failure
+        # must not read as an export failure, so it comes back as part of a
+        # successful export rather than as an error status -- the UI says the
+        # export worked and the upload didn't.
+        try:
+            # Blocking socket work; keep it off the event loop so the UI stays
+            # responsive while a long show uploads.
+            export_meta["upload"] = {
+                "ok": True,
+                **await asyncio.to_thread(
+                    upload_sequence, body.fpp_host or "", Path(export_meta["path"])
+                ),
+            }
+        except FPPUploadError as exc:
+            export_meta["upload"] = {"ok": False, "error": str(exc)}
 
     return export_meta
 

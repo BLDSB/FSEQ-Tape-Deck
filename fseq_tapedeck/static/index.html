@@ -221,11 +221,31 @@
 <!-- Export name prompt modal -->
 <div id="export-modal" class="modal-overlay hidden">
   <div class="modal">
-    <h2>Export Timeline</h2>
+    <h2 id="export-modal-title">Export Timeline</h2>
     <label>
       File name
       <input type="text" id="export-name" placeholder="e.g. show-final">
     </label>
+    <fieldset class="destination-choice">
+      <legend>Send it to</legend>
+      <label class="radio-label">
+        <input type="radio" name="export-destination" id="export-dest-disk" value="disk" checked>
+        Save to disk
+      </label>
+      <label class="radio-label">
+        <input type="radio" name="export-destination" id="export-dest-fpp" value="fpp">
+        Upload to FPP
+      </label>
+    </fieldset>
+    <label id="export-fpp-host-row">
+      Controller IP
+      <input type="text" id="export-fpp-host" placeholder="e.g. 192.168.1.50">
+    </label>
+    <p class="field-hint" id="export-fpp-hint">
+      Sends the finished file to the controller and files it under its
+      sequences, ready to play. A copy is kept in your exports folder either
+      way, so you can re-send it without rendering again.
+    </p>
     <div class="modal-error hidden" id="export-modal-error"></div>
     <div class="modal-actions">
       <button id="btn-cancel-export" class="btn">Cancel</button>
