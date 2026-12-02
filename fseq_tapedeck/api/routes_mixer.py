@@ -5,7 +5,6 @@ import json
 import os
 import sys
 from dataclasses import asdict
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -13,23 +12,14 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from clip_store import ClipNotFoundError
-from mixer import (
-    placement_duration_ms,
-    render_frame_at,
-    render_timeline,
-    timeline_duration_ms,
-)
+from exports import effective_exports_dir, write_export
+from mixer import placement_duration_ms, render_frame_at, timeline_duration_ms
 
 router = APIRouter(prefix="/api/timeline", tags=["mixer"])
 
 
 def _effective_exports_dir(request: Request) -> Path:
-    """The folder exports are written to and listed from: the user-chosen
-    directory if set (persisted in project.json), else the app default."""
-    configured = request.app.state.timeline.settings.get("export_dir")
-    if configured:
-        return Path(configured)
-    return request.app.state.exports_dir
+    return effective_exports_dir(request.app)
 
 
 def _resolve_clip_paths(placements, clip_store):
@@ -362,41 +352,23 @@ async def export_timeline(body: ExportRequest, request: Request):
     timeline = request.app.state.timeline
     clip_store = request.app.state.clip_store
     exports_dir: Path = _effective_exports_dir(request)
-    exports_dir.mkdir(parents=True, exist_ok=True)
 
     clip_paths = _resolve_clip_paths(timeline.placements, clip_store)
 
-    output_path = exports_dir / f"{body.name}.fseq"
-    result = render_timeline(
+    export_meta = write_export(
+        exports_dir=exports_dir,
+        name=body.name,
         placements=timeline.placements,
         clip_paths=clip_paths,
         channel_count=body.channel_count,
         step_ms=body.step_ms,
-        output_path=output_path,
         loop_crossfade_ms=body.loop_crossfade_ms,
     )
-    info, report = result.info, result.report
 
     timeline.settings["channel_count"] = body.channel_count
     timeline.settings["step_ms"] = body.step_ms
     timeline.save()
 
-    export_meta = {
-        "name": body.name,
-        "path": str(output_path),
-        "channel_count": info.channel_count,
-        "frame_count": info.frame_count,
-        "step_ms": info.step_ms,
-        "duration_seconds": info.duration_seconds,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        # What the exporter did to make the file loop cleanly, so the UI can
-        # say so rather than silently changing the show's length.
-        "lead_trimmed_ms": report.lead_trimmed_ms,
-        "tail_trimmed_ms": report.tail_trimmed_ms,
-        "loop_crossfade_ms": report.loop_crossfade_ms,
-        "blackout_gaps": [list(g) for g in report.blackout_gaps],
-    }
-    (exports_dir / f"{body.name}.json").write_text(json.dumps(export_meta, indent=2))
     return export_meta
 
 

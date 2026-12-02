@@ -270,6 +270,15 @@ function renderClipList() {
       addClipToTimeline(clip.clip_id, timelineEndMs());
     });
 
+    const exportBtn = document.createElement("button");
+    exportBtn.className = "btn btn-small clip-export-btn";
+    exportBtn.textContent = "Export";
+    exportBtn.title = "Export just this clip to its own .fseq, using the Export panel's settings";
+    exportBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      quickExportClip(clip, exportBtn);
+    });
+
     const loopBtn = document.createElement("button");
     loopBtn.className = "btn btn-small clip-loop-btn";
     loopBtn.textContent = "Loop…";
@@ -318,6 +327,7 @@ function renderClipList() {
     });
 
     actions.appendChild(addBtn);
+    actions.appendChild(exportBtn);
     actions.appendChild(loopBtn);
     actions.appendChild(renameBtn);
     actions.appendChild(deleteBtn);
@@ -1238,6 +1248,71 @@ function reportExportResult(exp) {
   alert(message);
 }
 
+// What the Export panel is currently set to, or an error to show the user.
+// Shared by the timeline export (which shows it in the modal) and a clip's
+// quick export (which has no modal to show it in).
+function exportSettingsFromPanel() {
+  const channelCount = Number(document.getElementById("export-channel-count").value);
+  if (!Number.isFinite(channelCount) || channelCount < 1) {
+    return { error: "Output channels must be a whole number of at least 1." };
+  }
+  const stepMs = Number(document.getElementById("export-step-ms").value);
+
+  let loopCrossfadeMs = 0;
+  if (document.getElementById("export-seamless-loop").checked) {
+    loopCrossfadeMs = Number(document.getElementById("export-loop-crossfade-ms").value);
+    if (!Number.isFinite(loopCrossfadeMs) || loopCrossfadeMs <= 0) {
+      return { error: "Loop crossfade must be a positive number of milliseconds." };
+    }
+  }
+
+  return {
+    body: {
+      channel_count: channelCount,
+      step_ms: stepMs,
+      loop_crossfade_ms: loopCrossfadeMs,
+    },
+  };
+}
+
+// Export one clip on its own, skipping the timeline entirely -- for when a
+// recording *is* the show and you just want the file. There's no name prompt
+// on purpose: the file is named after the clip (de-duplicated server-side, so
+// a second export of the same clip never overwrites the first) and uses
+// whatever the Export panel is set to. The new file shows up in the Exports
+// list with its full path.
+async function quickExportClip(clip, btn) {
+  const settings = exportSettingsFromPanel();
+  if (settings.error) {
+    alert(settings.error);
+    return;
+  }
+
+  const originalLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Exporting…";
+  try {
+    const exp = await api.post(`/api/clips/${clip.clip_id}/export`, settings.body);
+    await refreshExports();
+    // The clip list may have been re-rendered out from under us meanwhile.
+    if (btn.isConnected) {
+      btn.textContent = "✓ Exported";
+      setTimeout(() => {
+        if (!btn.isConnected) return;
+        btn.textContent = originalLabel;
+        btn.disabled = false;
+      }, 2000);
+    }
+    reportExportResult(exp);
+  } catch (err) {
+    if (btn.isConnected) {
+      btn.textContent = originalLabel;
+      btn.disabled = false;
+    }
+    alert(`Could not export "${clip.name}": ${err.message}`);
+  }
+}
+
 function initExportPanel() {
   initExportDirControls();
 
@@ -1268,26 +1343,15 @@ function initExportPanel() {
       errEl.classList.remove("hidden");
       return;
     }
-    const channelCount = Number(document.getElementById("export-channel-count").value);
-    const stepMs = Number(document.getElementById("export-step-ms").value);
-
-    let loopCrossfadeMs = 0;
-    if (document.getElementById("export-seamless-loop").checked) {
-      loopCrossfadeMs = Number(document.getElementById("export-loop-crossfade-ms").value);
-      if (!Number.isFinite(loopCrossfadeMs) || loopCrossfadeMs <= 0) {
-        errEl.textContent = "Loop crossfade must be a positive number of milliseconds.";
-        errEl.classList.remove("hidden");
-        return;
-      }
+    const settings = exportSettingsFromPanel();
+    if (settings.error) {
+      errEl.textContent = settings.error;
+      errEl.classList.remove("hidden");
+      return;
     }
 
     try {
-      const exp = await api.post("/api/timeline/export", {
-        name,
-        channel_count: channelCount,
-        step_ms: stepMs,
-        loop_crossfade_ms: loopCrossfadeMs,
-      });
+      const exp = await api.post("/api/timeline/export", { name, ...settings.body });
       document.getElementById("export-modal").classList.add("hidden");
       await refreshExports();
       reportExportResult(exp);

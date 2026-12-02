@@ -176,9 +176,16 @@ body {
   margin-top: 6px;
 }
 
-/* Primary action on its own full-width row... */
+/* The two "do something with this clip now" actions share the top row: put it
+   on the timeline, or send it straight out as its own .fseq. Add gets the
+   larger share because its label is longer. */
 .clip-add-btn {
-  flex: 1 1 100%;
+  flex: 2 1 120px;
+  text-align: center;
+}
+
+.clip-export-btn {
+  flex: 1 1 64px;
   text-align: center;
 }
 
