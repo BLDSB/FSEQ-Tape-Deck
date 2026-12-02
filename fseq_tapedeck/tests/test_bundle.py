@@ -106,6 +106,7 @@ def test_project_rest_flow():
         main.CLIPS_DIR = root / "clips"
         main.EXPORTS_DIR = root / "exports"
         main.PROJECT_FILE = root / "project.json"
+        main.PREFS_FILE = root / "prefs.json"
         app = main.create_app()
 
         with TestClient(app) as client:

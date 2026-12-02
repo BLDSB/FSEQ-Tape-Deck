@@ -78,6 +78,146 @@ const api = {
 };
 
 // ---------------------------------------------------------------------------
+// Sticky fields
+// ---------------------------------------------------------------------------
+
+// Every field listed here keeps whatever the user last put in it: the value is
+// saved as they change it and restored on load, so a brand-new project already
+// knows the rig -- the console's IP, the controller's channel count, the
+// capture frame rate, which network adapter the console is on. Fields that mean
+// something different every time (a clip's name, an export's file name, one
+// placement's timings) are deliberately absent.
+//
+// The key is the element id; see prefs.py for why these live outside the
+// project file.
+const STICKY_FIELD_IDS = [
+  // Live output to the console
+  "console-output-destination",
+  // Export panel
+  "export-channel-count",
+  "export-step-ms",
+  "export-seamless-loop",
+  "export-loop-crossfade-ms",
+  // Record New Clip
+  "record-universes",
+  "record-protocol",
+  "record-step-ms",
+  "record-bind-address",
+  // Loop Clip
+  "loop-mode",
+  "loop-crossfade-ms",
+  // Crossfades
+  "crossfade-duration-ms",
+  "crossfade-all-duration-ms",
+];
+
+// Not an input, but just as annoying to re-set every time.
+const ZOOM_PREF_KEY = "timeline-zoom-px-per-sec";
+
+const prefs = {
+  values: {},
+  pending: {},
+  flushTimer: null,
+};
+
+async function loadPrefs() {
+  try {
+    prefs.values = (await api.get("/api/prefs")) || {};
+  } catch (e) {
+    // Nothing remembered is better than a broken UI; fields keep their
+    // markup defaults.
+    prefs.values = {};
+  }
+}
+
+function prefValue(key, fallback) {
+  const value = prefs.values[key];
+  return value === undefined || value === null ? fallback : value;
+}
+
+function prefNumber(key, fallback) {
+  const value = Number(prefValue(key, fallback));
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function rememberPref(key, value) {
+  if (prefs.values[key] === value) return;
+  prefs.values[key] = value;
+  prefs.pending[key] = value;
+  if (prefs.flushTimer) clearTimeout(prefs.flushTimer);
+  // Coalesce keystrokes into one write instead of a request per character.
+  prefs.flushTimer = setTimeout(flushPrefs, 400);
+}
+
+async function flushPrefs() {
+  if (prefs.flushTimer) {
+    clearTimeout(prefs.flushTimer);
+    prefs.flushTimer = null;
+  }
+  const changes = prefs.pending;
+  if (Object.keys(changes).length === 0) return;
+  prefs.pending = {};
+  try {
+    await api.patch("/api/prefs", changes);
+  } catch (e) {
+    // Non-fatal: the field still works, it just may not be remembered.
+  }
+}
+
+function fieldValue(el) {
+  return el.type === "checkbox" ? el.checked : el.value;
+}
+
+function applyFieldValue(el, value) {
+  if (el.type === "checkbox") {
+    el.checked = !!value;
+    return;
+  }
+  const text = String(value);
+  // A <select> given an unknown value goes blank, which is worse than its
+  // default -- that happens if the options change between app versions.
+  if (el.tagName === "SELECT" && !Array.from(el.options).some((o) => o.value === text)) {
+    return;
+  }
+  el.value = text;
+}
+
+function initStickyFields() {
+  for (const id of STICKY_FIELD_IDS) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (prefs.values[id] !== undefined && prefs.values[id] !== null) {
+      applyFieldValue(el, prefs.values[id]);
+    }
+    const save = () => rememberPref(id, fieldValue(el));
+    // "input" catches typing and checkbox clicks; "change" catches a <select>
+    // and a native picker committing a value without an input event.
+    el.addEventListener("input", save);
+    el.addEventListener("change", save);
+  }
+
+  state.pxPerSec = Math.max(10, Math.min(400, prefNumber(ZOOM_PREF_KEY, state.pxPerSec)));
+
+  // A pending write would otherwise be lost if the tab closes inside the
+  // debounce window; keepalive lets it outlive the page.
+  window.addEventListener("pagehide", () => {
+    const changes = prefs.pending;
+    if (Object.keys(changes).length === 0) return;
+    prefs.pending = {};
+    try {
+      fetch("/api/prefs", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(changes),
+        keepalive: true,
+      });
+    } catch (e) {
+      // Nothing more we can do on the way out.
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Clip library
 // ---------------------------------------------------------------------------
 
@@ -558,9 +698,12 @@ function openCrossfadeModal(placementId) {
   document.getElementById("crossfade-from").textContent = fromClip ? fromClip.name : "this clip";
   document.getElementById("crossfade-to").textContent = toClip ? toClip.name : "the next clip";
 
-  // Default to 1s, but never longer than the shorter of the two clips.
+  // Start from the last length used, but never longer than the shorter of the
+  // two clips. The clamp is only what's shown -- the remembered length is left
+  // alone so longer clips get it back.
   const maxLen = Math.max(1, Math.min(placementDurationMs(from), placementDurationMs(to)));
-  document.getElementById("crossfade-duration-ms").value = String(Math.min(1000, maxLen));
+  const wanted = prefNumber("crossfade-duration-ms", 1000);
+  document.getElementById("crossfade-duration-ms").value = String(Math.min(wanted, maxLen));
   document.getElementById("crossfade-modal-error").classList.add("hidden");
   modal.classList.remove("hidden");
 }
@@ -625,7 +768,7 @@ function openCrossfadeAllModal() {
   if (count < 2) return;
   const input = document.getElementById("crossfade-all-duration-ms");
   const maxLen = Math.max(1, maxCrossfadeAllMs());
-  input.value = String(Math.min(1000, maxLen));
+  input.value = String(Math.min(prefNumber("crossfade-all-duration-ms", 1000), maxLen));
   document.getElementById("crossfade-all-summary").textContent =
     `${count - 1} transition${count - 1 === 1 ? "" : "s"} will be crossfaded. ` +
     `Anything longer than ${(maxLen / 1000).toFixed(1)}s is shortened to fit the clips.`;
@@ -706,8 +849,7 @@ function openLoopModal(clip) {
   modal.dataset.clipId = clip.clip_id;
   document.getElementById("loop-source-name").textContent = clip.name;
   document.getElementById("loop-name").value = `${clip.name} (loop)`;
-  document.getElementById("loop-mode").value = "pingpong";
-  document.getElementById("loop-crossfade-ms").value = "1000";
+  // Style and crossfade length are sticky; only the name is per-clip.
   document.getElementById("loop-modal-error").classList.add("hidden");
   syncLoopModeUI();
   modal.classList.remove("hidden");
@@ -845,9 +987,10 @@ async function populateBindAddressOptions() {
 
 function openRecordModal() {
   clearRecordError();
+  // Only the clip's name starts blank; the universes, protocol, step time and
+  // network adapter are sticky fields describing the rig, so they keep
+  // whatever was used last.
   document.getElementById("record-name").value = "";
-  document.getElementById("record-universes").value = "";
-  document.getElementById("record-bind-address").value = "";
   setRecordingFormVisible(true);
   document.getElementById("record-modal").classList.remove("hidden");
   populateBindAddressOptions();
@@ -1561,13 +1704,16 @@ function initClearTimeline() {
 }
 
 function initZoom() {
-  document.getElementById("btn-zoom-in").addEventListener("click", () => {
-    state.pxPerSec = Math.min(400, Math.round(state.pxPerSec * 1.4));
+  const setZoom = (pxPerSec) => {
+    state.pxPerSec = pxPerSec;
+    rememberPref(ZOOM_PREF_KEY, pxPerSec);
     renderTimeline();
+  };
+  document.getElementById("btn-zoom-in").addEventListener("click", () => {
+    setZoom(Math.min(400, Math.round(state.pxPerSec * 1.4)));
   });
   document.getElementById("btn-zoom-out").addEventListener("click", () => {
-    state.pxPerSec = Math.max(10, Math.round(state.pxPerSec / 1.4));
-    renderTimeline();
+    setZoom(Math.max(10, Math.round(state.pxPerSec / 1.4)));
   });
 }
 
@@ -1576,6 +1722,12 @@ function initZoom() {
 // ---------------------------------------------------------------------------
 
 async function init() {
+  // Before any init* reads a field's value: restoring the remembered values
+  // first means the panels' sync functions (seamless-loop rows, loop-mode
+  // hints) see what the user will actually be looking at.
+  await loadPrefs();
+  initStickyFields();
+
   initTimelineDropTarget();
   initContextMenu();
   initEditModal();

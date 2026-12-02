@@ -20,6 +20,7 @@ def build_test_app(tmp_dir: Path):
     main.CLIPS_DIR = tmp_dir / "clips"
     main.EXPORTS_DIR = tmp_dir / "exports"
     main.PROJECT_FILE = tmp_dir / "project.json"
+    main.PREFS_FILE = tmp_dir / "prefs.json"
     return main.create_app()
 
 

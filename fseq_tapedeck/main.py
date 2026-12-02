@@ -7,10 +7,11 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from api import routes_clips, routes_mixer, routes_project, routes_recorder
+from api import routes_clips, routes_mixer, routes_prefs, routes_project, routes_recorder
 from clip_store import ClipStore
 from mixer import Timeline
 from playback import PlaybackEngine
+from prefs import Prefs
 from recorder import Recorder
 
 _FROZEN = getattr(sys, "frozen", False)
@@ -46,6 +47,9 @@ CLIPS_DIR = DATA_DIR / "clips"
 EXPORTS_DIR = DATA_DIR / "exports"
 STATIC_DIR = BUNDLE_DIR / "static"
 PROJECT_FILE = DATA_DIR / "project.json"
+# Sticky UI field values (console IP, channel counts, ...). Kept apart from
+# project.json so New/Open never wipes the operator's rig settings.
+PREFS_FILE = DATA_DIR / "prefs.json"
 
 HOST = "127.0.0.1"
 PORT = 7979
@@ -64,11 +68,13 @@ def create_app() -> FastAPI:
     app.state.recorder = Recorder(CLIPS_DIR)
     app.state.timeline = Timeline(PROJECT_FILE)
     app.state.playback_engine = PlaybackEngine()
+    app.state.prefs = Prefs(PREFS_FILE)
 
     app.include_router(routes_recorder.router)
     app.include_router(routes_clips.router)
     app.include_router(routes_mixer.router)
     app.include_router(routes_project.router)
+    app.include_router(routes_prefs.router)
 
     if STATIC_DIR.exists():
         # This is a locally-run tool that gets edited and re-launched often;
