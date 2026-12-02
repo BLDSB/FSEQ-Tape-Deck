@@ -4,9 +4,11 @@ timeline involved.
 Run directly: python tests/test_clip_export.py
 """
 
+import json
 import sys
 import tempfile
-import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -15,7 +17,7 @@ from fastapi.testclient import TestClient
 
 import main
 from exports import safe_export_stem, unique_export_stem
-from fseq import FSEQReader
+from fseq import FSEQReader, FSEQWriter
 
 
 def build_test_app(root: Path):
@@ -26,19 +28,36 @@ def build_test_app(root: Path):
     return main.create_app()
 
 
-def record_clip(app, client, name: str, level: int = 128) -> str:
-    """Stand in for a live console: the recorder holds its first frame until
-    DMX actually arrives, so feed its buffer directly."""
-    started = client.post(
-        "/api/record/start",
-        json={"name": name, "universes": [1], "step_ms": 20, "protocol": "sacn"},
-    )
-    assert started.status_code == 200, started.text
-    app.state.recorder._buffer.update(1, bytes([level] * 512))
-    time.sleep(0.15)
-    stopped = client.post("/api/record/stop")
-    assert stopped.status_code == 200, stopped.text
-    return stopped.json()["clip_id"]
+def make_clip(app, name: str, level: int = 128, frames: int = 8) -> str:
+    """Write a clip straight into the library, the way the recorder would.
+
+    Deliberately not driven through /api/record: that opens a real sACN
+    listener, and on a machine with anything live on universe 1 the recorded
+    values are whatever the network happened to be sending. These tests assert
+    on exact channel values, so the clip has to be built, not captured.
+    """
+    clip_id = str(uuid.uuid4())
+    clips_dir = Path(app.state.clips_dir)
+    clips_dir.mkdir(parents=True, exist_ok=True)
+
+    writer = FSEQWriter(clips_dir / f"{clip_id}.fseq", channel_count=512, step_ms=20)
+    try:
+        for _ in range(frames):
+            writer.write_frame(bytes([level] * 512))
+    finally:
+        writer.close()
+
+    (clips_dir / f"{clip_id}.json").write_text(json.dumps({
+        "clip_id": clip_id,
+        "name": name,
+        "universes": [1],
+        "channel_count": 512,
+        "frame_count": frames,
+        "step_ms": 20,
+        "protocol": "sacn",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }, indent=2))
+    return clip_id
 
 
 def test_naming_helpers():
@@ -69,7 +88,7 @@ def test_quick_export_rest_flow():
         app = build_test_app(root)
 
         with TestClient(app) as client:
-            clip_id = record_clip(app, client, "Cue 1: 50/50")
+            clip_id = make_clip(app, "Cue 1: 50/50")
 
             resp = client.post(
                 f"/api/clips/{clip_id}/export",
@@ -130,7 +149,7 @@ def test_quick_export_seamless_loop_and_errors():
         app = build_test_app(root)
 
         with TestClient(app) as client:
-            clip_id = record_clip(app, client, "ambient")
+            clip_id = make_clip(app, "ambient")
 
             # The seamless-loop setting applies to a clip export too.
             looped = client.post(
