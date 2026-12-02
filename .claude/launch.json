@@ -6,6 +6,12 @@
       "runtimeExecutable": "python",
       "runtimeArgs": ["D:/Code/FSEQ Tapedeck/fseq_tapedeck/main.py"],
       "port": 7979
+    },
+    {
+      "name": "fseq-tapedeck-verify",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "7980", "--app-dir", "D:/Code/FSEQ Tapedeck/fseq_tapedeck"],
+      "port": 7980
     }
   ]
 }
