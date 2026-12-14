@@ -1,13 +1,13 @@
 # PyInstaller spec for FSEQ Tapedeck.
 #
-# Builds a self-contained one-folder Windows app: dist/FSEQ Tapedeck/ holds
-# "FSEQ Tapedeck.exe" plus its _internal folder. Copy that folder to any
-# Windows PC and double-click the .exe -- no Python or pip needed. User data
+# Builds a self-contained one-folder Windows app, which installer.iss packages:
+# "FSEQ Tapedeck.exe" plus its _internal folder, needing no Python or pip on
+# the target PC. User data
 # (clips/exports/project.json) is written to a data/ folder next to the .exe
 # at runtime (see main.py), so it isn't baked into the build.
 #
 # Build with:  pyinstaller fseq_tapedeck.spec --noconfirm
-# (or just run build.py, which also copies a README into dist/).
+# (or run build.py, which also compiles the installer).
 
 from PyInstaller.utils.hooks import collect_submodules
 
